@@ -51,23 +51,17 @@ def geo_filter(env,path:list)->list:
 def DirectToGoal(path,goal,env)->list:
 
     length=len(path)
-    remain=[i for i in range(length)]
-    fpath=[]
     if length < 4:
         return path
-    else:
-        for i in range(length-1,1,-1):
-            if i in remain:
-                for j in range(i-2,-1,-1):
-                    if not is_collision(path[i][0],path[i][1],path[j][0],path[j][1],env):
-                        for w in range(j+1,i):
-                            remain.pop(w)
-                        break
-            else:
-                continue
-        for idx in remain:
-            fpath.append(path[idx])
-        return fpath
+    remain=set(range(length))
+    for i in range(length-1,1,-1):
+        if i not in remain:
+            continue
+        for j in range(i-2,-1,-1):
+            if not is_collision(path[i][0],path[i][1],path[j][0],path[j][1],env):
+                remain -= set(range(j+1,i))
+                break
+    return [path[idx] for idx in sorted(remain)]
 
 
 #use five layers of fiter to optimize generated path

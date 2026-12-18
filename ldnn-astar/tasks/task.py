@@ -62,7 +62,7 @@ class Task:
 
 
         state_ids = [0]
-        for depth in range(4):
+        for depth in range(3):
             return_ids = []
             expand_ids = []
             for nid in state_ids:
