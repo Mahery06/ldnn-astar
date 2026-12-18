@@ -278,12 +278,13 @@ def run(env, full_waypoints, query_time=0.0, task_profile=None):
     # LDNN 端到端指标 = Task.operate() 阶段 + LDNN-A* 搜索阶段
     task_cpu = task_profile.cpu_time if task_profile is not None else 0.0
     ldnn_cpu = task_cpu + ldnn_search_profile.cpu_time
+    # 整进程 RSS 峰值（绝对值，含已加载的 TensorFlow / 模型等基线内存），
+    # 与 llm-astar 的 peak_memory_mb 口径一致。
     if task_profile is not None:
-        ldnn_peak = max(0, max(task_profile.peak_memory_bytes,
-                               ldnn_search_profile.peak_memory_bytes)
-                        - task_profile.start_memory_bytes) / (1024 * 1024)
+        ldnn_peak = max(task_profile.peak_memory_mb,
+                        ldnn_search_profile.peak_memory_mb)
     else:
-        ldnn_peak = ldnn_search_profile.peak_delta_memory_mb
+        ldnn_peak = ldnn_search_profile.peak_memory_mb
     task_wall = task_profile.wall_time if task_profile is not None else 0.0
     ldnn_wall = task_wall + ldnn_search_profile.wall_time
 
