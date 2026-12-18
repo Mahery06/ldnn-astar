@@ -60,8 +60,9 @@ def DirectToGoal(path,goal,env)->list:
             if i in remain:
                 for j in range(i-2,-1,-1):
                     if not is_collision(path[i][0],path[i][1],path[j][0],path[j][1],env):
-                        for w in range(j+1,i):
-                            remain.pop(w)
+                        for idx in sorted(range(j+1,i), reverse=True):
+                            if idx in remain:
+                                remain.remove(idx)
                         break
             else:
                 continue
