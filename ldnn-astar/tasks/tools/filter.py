@@ -9,14 +9,17 @@ import json
 data=standard_prompt
 
 
-#prompt内一定保证start point是在temppath内部
 def lm_filter(env:dict,path:list)->list:
-    prompt=(
-            f"现在，重新审核在{env}下生成的路径{path}([[x1,y1],[x2,y2],[x3,y3],……])"
-            "我的需求是："
-            "1.删除：删除路径中与之前节点行进方向相差超过90°的节点，路径序列长度不得大于5.如果长度大于5，相邻的节点只保留其中1个;"
-            "2.条件：不能删除第一个选点；"
-            "3.输出：直接返回路径([[x1,y1],[x2,y2],[x3,y3],……])，不需要思路、分析过程。")
+    prompt = f"""
+    Task: Review and optimize the generated path in {env}: {path}.
+
+    Constraints:
+
+    Remove nodes where the direction change from the previous movement exceeds 90°.
+    Keep the path length no greater than 5. If it exceeds 5, retain only one node from each adjacent pair.
+    Never remove the first waypoint.
+    Output: Return only the optimized path in the format [[x1,y1],[x2,y2],...]. Do not include explanations or analysis."""
+    
     try:
         resp = deepseek(prompt)
         change_path=json.loads(resp)

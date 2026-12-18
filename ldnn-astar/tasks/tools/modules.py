@@ -2,17 +2,19 @@ import re
 import math
 import json
 import os
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")   # 关闭 TensorFlow 终端日志
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 import numpy as np
+from model.initial import deepseek
+from resources.prompt import *
 import tensorflow as tf
-from ...model.initial import deepseek
-from ...resources.prompt import *
 from LSTM.deter_weights import attribute_model
 from LSTM.windows import win_model
-from ...resources.data_1500 import standard_prompt
+from resources.data_1500 import standard_prompt
 
 data=standard_prompt
 
-RESULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "result", "ablation_deepseek_flash.txt")
+RESULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "result", "ablation.txt")
 
 
 class CandidateParseError(RuntimeError):
@@ -48,7 +50,7 @@ def extract_candidates(raw: str) -> list:
 def generate(state:list,env:dict,former_point:list,goal_point:list)->list:
     tensor_to_goal=np.array([goal_point[0]-former_point[0],goal_point[1]-former_point[1]])
 
-    prompt=general_prompt.format(type_in=env,data=data,input=state,ts=tensor_to_goal)
+    prompt=general_prompt.format(type_in=env,data=data, state=state,ts=tensor_to_goal)
     raw=deepseek(prompt)
 
     candidates = extract_candidates(raw)
@@ -188,6 +190,95 @@ def value(state:list,goal:list,env:dict)->float:
             score=math.sqrt(ans*score)
 
         return score
+
+def batch_value(states: list, goal: list, env: dict) -> list:
+   
+    n = len(states)
+    results = [-2] * n
+    meta = []  # (idx, AwayFromFormer, ProximityToGoal, hard_penalty, has_window, win_feature)
+
+    goal_x, goal_y = goal[0], goal[1]
+    for idx, state in enumerate(states):
+        if not isinstance(state, list) or len(state) < 4:
+            continue
+        current_path = state[-2]
+        former_path = state[-4]
+        if (not isinstance(current_path, list) or not current_path or
+                not isinstance(former_path, list) or not former_path):
+            continue
+
+        chosen_point_x = current_path[-1][0]
+        chosen_point_y = current_path[-1][1]
+        former_point_x = former_path[-1][0]
+        former_point_y = former_path[-1][1]
+
+        start_x = state[0][0][0]
+        start_y = state[0][0][1]
+
+        if is_collision(chosen_point_x, chosen_point_y, former_point_x, former_point_y, env):
+            continue
+
+        heuristic = math.sqrt((former_point_x - goal_x) ** 2 + (former_point_y - goal_y) ** 2)
+        dist_former = math.sqrt((chosen_point_x - former_point_x) ** 2 + (chosen_point_y - former_point_y) ** 2)
+        if dist_former < 1:
+            continue
+        AwayFromFormer = dist_former / heuristic
+
+        path = current_path
+        bad = False
+        for p in path[:-1]:
+            if abs(chosen_point_x - p[0]) <= 1 and abs(chosen_point_y - p[1]) <= 1:
+                bad = True
+                break
+        if bad:
+            continue
+
+        dg_former = math.sqrt((former_point_x - goal_x) ** 2 + (former_point_y - goal_y) ** 2)
+        dg_current = math.sqrt((chosen_point_x - goal_x) ** 2 + (chosen_point_y - goal_y) ** 2)
+        delta_dg = dg_current - dg_former
+        hard_penalty = 1.0
+        if delta_dg > 5:
+            continue
+        elif delta_dg > 2:
+            hard_penalty = 0.2
+        elif delta_dg > 1:
+            hard_penalty = 0.5
+
+        dg = math.sqrt((chosen_point_x - goal_x) ** 2 + (chosen_point_y - goal_y) ** 2)
+        ds = math.sqrt((chosen_point_x - start_x) ** 2 + (chosen_point_y - start_y) ** 2)
+        ProximityToGoal = 1 - dg / (ds + dg)
+
+        has_window = len(path) >= 4
+        win_feature = None
+        if has_window:
+            win_feature = [
+                [path[len(path) - 4][0], path[len(path) - 4][1], path[len(path) - 3][0], path[len(path) - 3][1]],
+                [path[len(path) - 2][0], path[len(path) - 2][1], path[len(path) - 1][0], path[len(path) - 1][1]],
+            ]
+        meta.append((idx, AwayFromFormer, ProximityToGoal, hard_penalty, has_window, win_feature))
+
+    if not meta:
+        return results
+
+    x_test1 = np.array([[m[1], m[2]] for m in meta])
+    pre = attribute_model.predict(x_test1, verbose=0)
+
+    win_positions = [j for j, m in enumerate(meta) if m[4]]
+    win_ans = {}
+    if win_positions:
+        x_test2 = tf.constant([meta[j][5] for j in win_positions])
+        ans = win_model.predict(x_test2, verbose=0)
+        for k, j in enumerate(win_positions):
+            win_ans[j] = ans[k][0]
+
+    for j, (idx, _, _, hard_penalty, has_window, _) in enumerate(meta):
+        score = pre[j][0] * hard_penalty
+        if has_window:
+            score = math.sqrt(win_ans[j] * score)
+        results[idx] = score
+
+    return results
+
 
 # return  of different paths
 def final_evaluate(state_list,goal,env:dict)->list:

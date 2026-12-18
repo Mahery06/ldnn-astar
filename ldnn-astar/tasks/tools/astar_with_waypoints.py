@@ -1,11 +1,17 @@
 import heapq
 import math
+import os
 import numpy as np
+
+from tools.metrics import Profile
 
 
 NEIGHBORS = [(-1,0), (1,0), (0,-1), (0,1), (-1,-1), (-1,1), (1,-1), (1,1)]
 
-PATH = "result/ablation_LSTM.txt"
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PATH = os.path.join(_BASE_DIR, "result", "time.txt")
+WALL_PATH = os.path.join(_BASE_DIR, "result", "wall_clock.txt")
+ABLATION_PATH = os.path.join(_BASE_DIR, "result", "ablation.txt")
 
 def _is_collision(chosen_point_x, chosen_point_y, former_point_x, former_point_y, env: dict) -> int:
     vertical_barriers = env.get("Vertical Barriers", [])
@@ -98,7 +104,7 @@ def astar(start, goal, env, grid_w=50, grid_h=30, open_recorder=None):
             if not in_bounds(nx, ny) or nb in closed or on_barrier(nx, ny, env):
                 continue
 
-            gt = g_score[cur] + dx ** 2 + dy ** 2
+            gt = g_score[cur] + math.sqrt(dx ** 2 + dy ** 2)
             if nb not in g_score or gt < g_score[nb]:
                 came_from[nb] = cur
                 g_score[nb] = gt
@@ -229,7 +235,13 @@ def llm_astar(start, goal, env, waypoints=None, grid_w=50, grid_h=30, open_recor
 
 # ─── Main ──────────────────────────────────────────────────────────
 
-def run(env,full_waypoints):
+def run(env, full_waypoints, query_time=0.0, task_profile=None):
+    """评估 LDNN-A*。
+
+    query_time   : Task.operate() 返回的 time，作为 LDNN 的 Query time。
+    task_profile : 统计 Task.operate() 阶段的 Profile（CPU 时间与峰值内存），
+                   使 LDNN 的指标覆盖端到端流程 (Task.operate + LDNN-A*)。
+    """
     start=env["Start Point"]
     goal=env["Goal Point"]
 
@@ -256,49 +268,76 @@ def run(env,full_waypoints):
         if wp != start and wp != goal and not on_barrier(wp[0], wp[1], env)
     ] + [list(goal)]
 
-    with open(PATH, "a", encoding="utf-8") as f:
-        print(file=f)
-        print(f"Waypoints: {full_waypoints}",file=f)
-
-        # ── Baseline: A* direct ──
-        print(f"A* Direct:",file=f)
-        direct_path, d_op, d_storage = astar(start, goal, env)
-
-
-        if direct_path:
-            d_len = sum(math.sqrt((direct_path[i][0]-direct_path[i-1][0])**2 +
-                                  (direct_path[i][1]-direct_path[i-1][1])**2)
-                        for i in range(1, len(direct_path)))
-
-            print(f"    point-count={len(direct_path)} pts\t\tlength={d_len:.2f}", file=f)
-            print(f"    operation cost   = {d_op}", file=f)
-            print(f"    storage cost     = {d_storage}", file=f)
-            print(f"    Path: {direct_path}",file=f)
-        else:
-            print(f"    Result: NO PATH (op={d_op}, storage={d_storage})",file=f)
-
-        # ── A* with waypoints ──
-        print(f"LDNN-A*:",file=f)
+    # ── A* with waypoints ──
+    with Profile() as ldnn_search_profile:
         wp_path, wp_op, wp_storage = llm_astar(start, goal, env, waypoints=full_waypoints)
 
-        if wp_path:
-            w_len = sum(math.sqrt((wp_path[i][0]-wp_path[i-1][0])**2 +
-                                  (wp_path[i][1]-wp_path[i-1][1])**2)
-                        for i in range(1, len(wp_path)))
+    # 基线 A* Direct（用于 OP/SC/PL 对比）
+    direct_path, d_op, d_storage = astar(start, goal, env)
 
+    # LDNN 端到端指标 = Task.operate() 阶段 + LDNN-A* 搜索阶段
+    task_cpu = task_profile.cpu_time if task_profile is not None else 0.0
+    ldnn_cpu = task_cpu + ldnn_search_profile.cpu_time
+    if task_profile is not None:
+        ldnn_peak = max(0, max(task_profile.peak_memory_bytes,
+                               ldnn_search_profile.peak_memory_bytes)
+                        - task_profile.start_memory_bytes) / (1024 * 1024)
+    else:
+        ldnn_peak = ldnn_search_profile.peak_delta_memory_mb
+    task_wall = task_profile.wall_time if task_profile is not None else 0.0
+    ldnn_wall = task_wall + ldnn_search_profile.wall_time
 
-            print(f"    point-count={len(wp_path)} pts\t\tlength={w_len:.2f}", file=f)
-            print(f"    operation cost        = {wp_op}", file=f)
-            print(f"    storage cost          = {wp_storage}", file=f)
-            print(f"    Path: {wp_path}", file=f)
-        else:
-            print(f"\n    Result: FAILED",file=f)
-
+    lines = [
+        f"Start {list(start)} -> Goal {list(goal)}",
+        "LDNN:",
+        f"    CPU time    = {ldnn_cpu:.4f} s",
+        f"    Peak memory = {ldnn_peak:.2f} MB",
+        f"    Query time  = {query_time:.4f} s",
+        f"    Wall Clock  = {ldnn_wall:.4f} s",
+        "",
+    ]
+    with open(PATH, "a", encoding="utf-8") as f:
         print(file=f)
-        if wp_path:
-            if d_storage > 0:
-                ratio_s = wp_storage / d_storage
-                ratio_o = wp_op / max(1, d_op)
-                print(f"  vs Baseline:     storage {ratio_s*100:.1f}%   operation {ratio_o*100:.1f}%", file=f)
+        for line in lines:
+            print(line, file=f)
+    print(f"Start {list(start)} -> Goal {list(goal)}  CPU={ldnn_cpu:.4f}s  Peak={ldnn_peak:.2f}MB  Query={query_time:.4f}s  Wall={ldnn_wall:.4f}s", flush=True)
+
+    # ── OP / SC / PL vs A* Direct 写入 result/ablation.txt ──
+    def _path_len(path):
+        if not path:
+            return 0.0
+        return sum(math.sqrt((path[i][0] - path[i - 1][0]) ** 2 + (path[i][1] - path[i - 1][1]) ** 2)
+                   for i in range(1, len(path)))
+
+    d_len = _path_len(direct_path)
+    w_len = _path_len(wp_path)
+    lines = [f"Waypoints: {full_waypoints}", "A* Direct:"]
+    if direct_path:
+        lines += [
+            f"    point-count={len(direct_path)} pts\t\tlength={d_len:.2f}",
+            f"    operation cost   = {d_op}",
+            f"    storage cost     = {d_storage}",
+            f"    Path: {direct_path}",
+        ]
+    else:
+        lines.append(f"    Result: NO PATH (op={d_op}, storage={d_storage})")
+    lines.append("LDNN-A*:")
+    if wp_path:
+        lines += [
+            f"    point-count={len(wp_path)} pts\t\tlength={w_len:.2f}",
+            f"    operation cost        = {wp_op}",
+            f"    storage cost          = {wp_storage}",
+            f"    Path: {wp_path}",
+        ]
+        op_pct = (wp_op / d_op * 100) if d_op > 0 else float("nan")
+        sc_pct = (wp_storage / d_storage * 100) if d_storage > 0 else float("nan")
+        pl_pct = (w_len / d_len * 100) if d_len > 0 else float("nan")
+        lines.append(f"  vs A* Direct:     OP {op_pct:.1f}%   SC {sc_pct:.1f}%   PL {pl_pct:.1f}%")
+    else:
+        lines.append("    Result: FAILED")
+    lines.append("")
+    with open(ABLATION_PATH, "a", encoding="utf-8") as f:
         print(file=f)
+        for line in lines:
+            print(line, file=f)
 

@@ -1,8 +1,9 @@
 from tools.modules import *
 from tools.filter import filter
 import time
-from concurrent.futures import ThreadPoolExecutor
 import heapq
+import tools.gen_worker as gen_worker
+
 
 def validate_waypoints(waypoints, source):
     if not isinstance(waypoints, (list, tuple)):
@@ -17,80 +18,102 @@ def validate_waypoints(waypoints, source):
             )
 
 
+def _child_id(parent_id, k):
+    return 2 * parent_id + 1 + k
+
+
 class Task:
-    def __init__(self,env):
+    def __init__(self, env):
         self.env = env
-        self.goal=env["Goal Point"]
-        self.start=env["Start Point"]
-        self.total=0
-        self.t=0
+        self.goal = env["Goal Point"]
+        self.start = env["Start Point"]
+        self.total = 0
+        self.t = 0
 
-    def layer(self, state_list):
-        return_list = []
-        expand = []
-        for state in state_list:
-            if self.goal == state[-2][-1]:
-                return_list.append(state)  # 已到终点的保留原语义
-            else:
-                expand.append(state)
+    def _build_tree_nodes(self, children_by_parent):
+   
+        initial_path = [list(self.env["Start Point"])]
+        nodes = {0: [initial_path, "We should start from the Start Point."]}
 
-        def _gen(state):
-            former_point = state[-2][-1]
-            start=time.time()
-            return state, generate(state, self.env, former_point, self.goal) ,time.time()-start
-
-        temp_list, score_data = [], []
-        sum_t=0
-        with ThreadPoolExecutor(max_workers=min(8, len(expand))) as ex:
-            for state, candidates, t in ex.map(_gen, expand):
-                sum_t+=t
-                for candidate in candidates:
-                    temp_state = state.copy()
-                    temp_path = state[-2].copy()
-                    temp_path.append(candidate["Point"])
-                    temp_state.append(temp_path)
-                    temp_state.append(candidate["Thought"])
-
-                    start=time.time()
-                    score = value(temp_state, self.goal, self.env)
-                    self.t += time.time() - start
-
-                    if score == -1:
-                        print("Score Error.");
-                        exit(1)
-                    elif score == -2:
-                        continue
-                    temp_list.append(temp_state)
-                    score_data.append(score)
-
-        if not temp_list:
-            return state_list
-        top3 = heapq.nlargest(3, [(i, v) for i, v in enumerate(score_data)], lambda x: x[1])
-        return_list += [temp_list[i] for i, _ in top3]
-
-        self.t+=(sum_t/min(8,len(expand)))
-        return return_list
+        max_parent = max(children_by_parent.keys()) if children_by_parent else -1
+        for parent_id in range(max_parent + 1):
+            if parent_id not in nodes:
+                continue  
+            parent_state = nodes[parent_id]
+            candidates = children_by_parent.get(parent_id, [])[:2]
+            for k, candidate in enumerate(candidates):
+                child_id = _child_id(parent_id, k)
+                if child_id in nodes:
+                    continue
+                temp_state = parent_state.copy()
+                temp_path = parent_state[-2].copy()
+                temp_path.append(candidate["Point"])
+                temp_state.append(temp_path)
+                temp_state.append(candidate.get("Thought", ""))
+                nodes[child_id] = temp_state
+        return nodes
 
     def operate(self):
-
-        path = [self.env["Start Point"]]
-        state_initial = [path, "We should start from the Start Point."]
-        state_list = [state_initial]
-        # tree-graph generation
-        # 总循环次数太多，会对结果有副作用
-        for i in range(5):
-            state_list=self.layer(state_list)
+        children_by_parent, elapsed, _, _ = gen_worker.generate_tree(
+            self.env, self.start, self.goal
+        )
+        self.t += elapsed
+        nodes = self._build_tree_nodes(children_by_parent)
 
 
-        temp=final_evaluate(state_list,self.goal,self.env)
+        state_ids = [0]
+        for depth in range(3):
+            return_ids = []
+            expand_ids = []
+            for nid in state_ids:
+                if self.goal == nodes[nid][-2][-1]:
+                    return_ids.append(nid) 
+                else:
+                    expand_ids.append(nid)
+
+            layer_ids = []
+            for pid in expand_ids:
+                for k in range(2):
+                    cid = _child_id(pid, k)
+                    if cid in nodes:  
+                        layer_ids.append(cid)
+
+            if layer_ids:
+                layer_states = [nodes[cid] for cid in layer_ids]
+                start = time.time()
+                scores = batch_value(layer_states, self.goal, self.env)
+                self.t += time.time() - start
+
+                temp_ids, score_data = [], []
+                for cid, score in zip(layer_ids, scores):
+                    if score == -1:
+                        print("Score Error.")
+                        exit(1)
+                    elif score == -2:
+                        continue  
+                    temp_ids.append(cid)
+                    score_data.append(score)
+
+                if not temp_ids:
+                   
+                    continue
+
+                top3 = heapq.nlargest(
+                    3, [(i, v) for i, v in enumerate(score_data)], lambda x: x[1]
+                )
+                state_ids = return_ids + [temp_ids[i] for i, _ in top3]
+            else:
+                if return_ids:
+                    state_ids = return_ids
+
+        state_list = [nodes[nid] for nid in state_ids]
+
+        temp = final_evaluate(state_list, self.goal, self.env)
         validate_waypoints(temp, "final_evaluate")
 
         s_waypoints = [self.start] + temp if self.start not in temp else temp
         full_waypoints = s_waypoints + [self.goal] if self.goal not in s_waypoints else s_waypoints
 
-
-        GeneratedPath=filter(self.env,full_waypoints,self.goal)
-
+        GeneratedPath = filter(self.env, full_waypoints, self.goal)
 
         return GeneratedPath, self.t
-
