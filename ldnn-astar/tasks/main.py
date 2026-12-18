@@ -5,7 +5,7 @@ import argparse
 from task import *
 from tools.astar_with_waypoints import *
 from tools.modules import CandidateParseError
-from tools.metrics import Profile
+from tools.metrics import Profile, checkpoint as _checkpoint
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 QUESTION_PATH = os.path.join(_BASE_DIR, "problem", "q_all.json")
@@ -14,6 +14,7 @@ QUESTION_PATH = os.path.join(_BASE_DIR, "problem", "q_all.json")
 def main(limit=None, start=0):
     with open(QUESTION_PATH, encoding="utf-8") as f:
         all_questions = json.load(f)
+    _checkpoint("post_q")
     total = len(all_questions)
     questions = all_questions[start:]
     if limit is not None:

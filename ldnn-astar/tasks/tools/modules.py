@@ -4,12 +4,20 @@ import json
 import os
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")   # 关闭 TensorFlow 终端日志
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+from tools import metrics as _metrics
 import numpy as np
 from model.initial import deepseek
 from resources.prompt import *
+_metrics.checkpoint("pre_tf")
 import tensorflow as tf
+_metrics.checkpoint("post_tf")
 from LSTM.deter_weights import attribute_model
 from LSTM.windows import win_model
+_metrics.checkpoint("post_models")
+# TF 首次 predict 的运行时初始化（仅用于从内存口径中剥离 TF 运行时开销，不参与实验）
+attribute_model.predict(np.zeros((1, 2), dtype="float32"), verbose=0)
+win_model.predict(np.zeros((1, 2, 4), dtype="float32"), verbose=0)
+_metrics.checkpoint("post_warmup")
 from resources.data_1500 import standard_prompt
 
 data=standard_prompt

@@ -95,6 +95,61 @@ def current_rss_bytes() -> int:
         return 0
 
 
+def peak_rss_bytes() -> int:
+    """进程自启动以来的内存峰值（高水位），包含 Python 解释器、numpy/openai、
+    TensorFlow、两个 Keras 模型加载以及 q_all.json 等基线占用。"""
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        _k32.GetCurrentProcess.restype = wintypes.HANDLE
+        _psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD
+        ]
+        _psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+
+        counters = _MemoryCounters()
+        counters.cb = ctypes.sizeof(_MemoryCounters)
+        handle = _k32.GetCurrentProcess()
+        if _psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return max(counters.PeakWorkingSetSize, counters.WorkingSetSize)
+        return 0
+
+    try:
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    except Exception:
+        return 0
+
+
+# ── 剥离 TensorFlow 运行时内存 ───────────────────────────────────────
+# 启动流程在各关键 import 之后调用 checkpoint() 记录当前工作集：
+#   start -> pre_tf -> post_tf -> post_models -> post_warmup -> post_q
+# 扣除项：
+#   post_tf - pre_tf          : import tensorflow 的运行时开销
+#   post_warmup - post_models : TF 首次 predict 的运行时初始化开销（warmup 不参与实验计时）
+# 保留项：Python 解释器、numpy/openai、两个 Keras 模型加载（权重/图）、q_all.json、
+#         以及任务运行期间的分配。
+_checkpoints = {}
+
+
+def checkpoint(name: str):
+    try:
+        _checkpoints[name] = current_rss_bytes()
+    except Exception:
+        pass
+
+
+def tf_runtime_overhead_bytes() -> int:
+    if "pre_tf" not in _checkpoints or "post_tf" not in _checkpoints:
+        return 0
+    overhead = max(0, _checkpoints["post_tf"] - _checkpoints["pre_tf"])
+    if "post_models" in _checkpoints and "post_warmup" in _checkpoints:
+        overhead += max(0, _checkpoints["post_warmup"] - _checkpoints["post_models"])
+    return overhead
+
+
 class Profile:
 
 
@@ -103,6 +158,7 @@ class Profile:
         self.cpu_time = 0.0
         self.wall_time = 0.0
         self.peak_memory_bytes = 0
+        self._raw_peak_bytes = 0
         self.start_memory_bytes = 0
         self._stop = threading.Event()
         self._thread = None
@@ -115,12 +171,13 @@ class Profile:
                 rss = current_rss_bytes()
             except Exception:
                 continue
-            if rss > self.peak_memory_bytes:
-                self.peak_memory_bytes = rss
+            if rss > self._raw_peak_bytes:
+                self._raw_peak_bytes = rss
 
     def __enter__(self):
         self.start_memory_bytes = current_rss_bytes()
-        self.peak_memory_bytes = self.start_memory_bytes
+        self._raw_peak_bytes = self.start_memory_bytes
+        self.peak_memory_bytes = max(0, self.start_memory_bytes - tf_runtime_overhead_bytes())
         if _win_cycles is not None and _cycles_per_sec > 0:
             c = _win_cycles()
             if c is not None:
@@ -137,6 +194,11 @@ class Profile:
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
+        try:
+            raw_peak = max(self._raw_peak_bytes, peak_rss_bytes())
+            self.peak_memory_bytes = max(0, raw_peak - tf_runtime_overhead_bytes())
+        except Exception:
+            pass
         if _win_cycles is not None and _cycles_per_sec > 0:
             end = _win_cycles()
             if end is not None:
@@ -155,3 +217,6 @@ class Profile:
     @property
     def peak_delta_memory_mb(self) -> float:
         return max(0, self.peak_memory_bytes - self.start_memory_bytes) / (1024 * 1024)
+
+
+checkpoint("start")
