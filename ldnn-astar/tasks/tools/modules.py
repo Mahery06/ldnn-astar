@@ -2,7 +2,7 @@ import re
 import math
 import json
 import os
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")   # 关闭 TensorFlow 终端日志
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")   
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 from tools import metrics as _metrics
 import numpy as np
@@ -14,7 +14,7 @@ _metrics.checkpoint("post_tf")
 from LSTM.deter_weights import attribute_model
 from LSTM.windows import win_model
 _metrics.checkpoint("post_models")
-# TF 首次 predict 的运行时初始化（仅用于从内存口径中剥离 TF 运行时开销，不参与实验）
+
 attribute_model.predict(np.zeros((1, 2), dtype="float32"), verbose=0)
 win_model.predict(np.zeros((1, 2, 4), dtype="float32"), verbose=0)
 _metrics.checkpoint("post_warmup")
@@ -43,11 +43,11 @@ def extract_candidates(raw: str) -> list:
             i, buf = t.end(), []
             while i < len(raw):
                 c = raw[i]
-                if c == "\\" and i + 1 < len(raw):  # 跳过转义字符
+                if c == "\\" and i + 1 < len(raw): 
                     buf.append(raw[i + 1])
                     i += 2
                     continue
-                if c == '"':  # 结束引号
+                if c == '"':
                     break
                 buf.append(c)
                 i += 1
@@ -63,7 +63,7 @@ def generate(state:list,env:dict,former_point:list,goal_point:list)->list:
 
     candidates = extract_candidates(raw)
     if not candidates:
-        # 兜底：整个串本身可能是合法 JSON，再试一次
+      
         match = re.search(r"\[.*\]", raw, re.DOTALL)
         if match:
             try:
@@ -155,7 +155,7 @@ def value(state:list,goal:list,env:dict)->float:
         else:
             AwayFromFormer=math.sqrt((chosen_point_x-former_point_x)**2+(chosen_point_y-former_point_y)**2)/heuristic
 
-        #设置两个硬规则，使得绕路的内容直接舍弃
+
         path = state[-2]
         for p in path[:-1]:
             dx = chosen_point_x - p[0]
@@ -223,8 +223,7 @@ def batch_value(states: list, goal: list, env: dict) -> list:
         start_x = state[0][0][0]
         start_y = state[0][0][1]
 
-        if is_collision(chosen_point_x, chosen_point_y, former_point_x, former_point_y, env):
-            continue
+       
 
         heuristic = math.sqrt((former_point_x - goal_x) ** 2 + (former_point_y - goal_y) ** 2)
         dist_former = math.sqrt((chosen_point_x - former_point_x) ** 2 + (chosen_point_y - former_point_y) ** 2)
