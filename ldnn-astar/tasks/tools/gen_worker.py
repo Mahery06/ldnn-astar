@@ -150,7 +150,7 @@ def parse_tree_candidates(raw: str) -> dict:
 
 def assign_bfs_children(children: dict, points: list):
 
-    for i, (pt, thought) in enumerate(points[:14]):
+    for i, (pt, thought) in enumerate(points[:30]):
         parent = i // 2
         _add_child(children, parent, pt, thought)
 
