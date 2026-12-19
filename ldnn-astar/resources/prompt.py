@@ -57,6 +57,8 @@ Selection constraints (apply to each candidate against EVERY point on its own pa
    abs(x - px) >= 2 OR abs(y - py) >= 2.
    Do not select adjacent or nearby grids that violate this condition.
 4. Each expanded node must have exactly 2 distinct children.
+5. Map bounds: every candidate must satisfy 0 <= x <= 50 and 0 <= y <= 30, and must not lie on a barrier cell.
+6. Direction: every candidate must lie between the start and the goal along the start->goal direction (do not go behind the start or past the goal), and must be no farther from the goal than the start.
 
 Output requirements:
 Return a single valid JSON array of 14 objects, in breadth-first order

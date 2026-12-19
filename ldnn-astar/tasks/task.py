@@ -90,7 +90,9 @@ class Task:
                         print("Score Error.")
                         exit(1)
                     elif score == -2:
-                        continue  
+                        continue
+                    elif not is_valid_waypoint(nodes[cid][-2][-1], self.start, self.goal, self.env):
+                        continue  # out of bounds / on barrier / behind start or past goal / farther from goal than start
                     temp_ids.append(cid)
                     score_data.append(score)
 

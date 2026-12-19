@@ -119,6 +119,58 @@ def is_collision(chosen_point_x,chosen_point_y,former_point_x,former_point_y,env
 
     return 0
 
+GRID_W = 50
+GRID_H = 30
+
+
+def in_bounds(x, y, grid_w=GRID_W, grid_h=GRID_H) -> bool:
+    return 0 <= x <= grid_w and 0 <= y <= grid_h
+
+
+def on_barrier(x, y, env: dict) -> bool:
+    for hb in env.get("Horizontal Barriers", []):
+        if y == hb[0] and hb[1] <= x <= hb[2]:
+            return True
+    for vb in env.get("Vertical Barriers", []):
+        if x == vb[0] and vb[1] <= y <= vb[2]:
+            return True
+    return False
+
+
+def is_valid_waypoint(point, start, goal, env: dict,
+                      grid_w=GRID_W, grid_h=GRID_H) -> bool:
+    """Waypoint hard validation:
+    1) inside the map (0 <= x <= grid_w, 0 <= y <= grid_h);
+    2) not on a barrier cell;
+    3) projection onto the start->goal direction lies in [0, 1]
+       (neither behind the start nor past the goal);
+    4) not farther from the goal than the start.
+    """
+    if not isinstance(point, (list, tuple)) or len(point) < 2:
+        return False
+    x, y = point[0], point[1]
+    if not in_bounds(x, y, grid_w, grid_h):
+        return False
+    if on_barrier(x, y, env):
+        return False
+
+    vx = goal[0] - start[0]
+    vy = goal[1] - start[1]
+    length_sq = vx * vx + vy * vy
+    if length_sq == 0:
+        return (x, y) == (start[0], start[1])
+
+    t = ((x - start[0]) * vx + (y - start[1]) * vy) / length_sq
+    if t < -1e-9 or t > 1 + 1e-9:
+        return False
+
+    dist_start_goal = math.hypot(vx, vy)
+    dist_goal = math.hypot(x - goal[0], y - goal[1])
+    if dist_goal > dist_start_goal + 1e-9:
+        return False
+    return True
+
+
 def value(state:list,goal:list,env:dict)->float:
     """in terms of optimal solution as well as general trend,we incorporate element ProximityToGoal and
      element AwayFromFormer and element-heuristicDeath(to infer the probability of death)
@@ -223,7 +275,10 @@ def batch_value(states: list, goal: list, env: dict) -> list:
         start_x = state[0][0][0]
         start_y = state[0][0][1]
 
-       
+        # Hard rule: the parent -> child segment must not cross a barrier
+        # (consistent with value()).
+        if is_collision(chosen_point_x, chosen_point_y, former_point_x, former_point_y, env):
+            continue
 
         heuristic = math.sqrt((former_point_x - goal_x) ** 2 + (former_point_y - goal_y) ** 2)
         dist_former = math.sqrt((chosen_point_x - former_point_x) ** 2 + (chosen_point_y - former_point_y) ** 2)
